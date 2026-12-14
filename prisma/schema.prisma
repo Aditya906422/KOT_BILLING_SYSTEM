@@ -1,0 +1,195 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  OWNER
+  MANAGER
+  CASHIER
+  WAITER
+}
+
+enum KotStatus {
+  OPEN
+  PREPARING
+  SERVED
+  BILLED
+  VOID
+}
+
+enum BillStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+enum ShiftStatus {
+  OPEN
+  CLOSED
+}
+
+enum PaymentMode {
+  QR
+  CASH
+}
+
+enum CashMovementType {
+  PAY_IN
+  PAY_OUT
+}
+
+enum AuditAction {
+  VOID_KOT
+  APPLY_DISCOUNT
+  CASH_PAYOUT
+  SHIFT_VARIANCE
+}
+
+model User {
+  id        String   @id @default(cuid())
+  name      String
+  username  String   @unique
+  role      UserRole
+  pinHash   String   @map("pin_hash")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  waiterKots           Kot[]          @relation("WaiterKots")
+  cashShifts           CashShift[]    @relation("CashierShifts")
+  approvedMovements    CashMovement[] @relation("ApprovedMovements")
+  actorAuditLogs       AuditLog[]     @relation("ActorAuditLogs")
+  approverAuditLogs    AuditLog[]     @relation("ApproverAuditLogs")
+
+  @@map("users")
+}
+
+model MenuItem {
+  id          String  @id @default(cuid())
+  name        String
+  category    String
+  price       Decimal @db.Decimal(10, 2)
+  taxRate     Decimal @default(5.00) @map("tax_rate") @db.Decimal(5, 2)
+  isAvailable Boolean @default(true) @map("is_available")
+
+  @@index([category])
+  @@map("menu_items")
+}
+
+model Kot {
+  id          String    @id @default(cuid())
+  kotNumber   Int       @unique @default(autoincrement()) @map("kot_number")
+  tableNumber String    @map("table_number")
+  waiterId    String    @map("waiter_id")
+  billId      String?   @map("bill_id")
+  itemsJson   Json      @map("items_json")
+  status      KotStatus @default(OPEN)
+  voidReason  String?   @map("void_reason")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  waiter User  @relation("WaiterKots", fields: [waiterId], references: [id])
+  bill   Bill? @relation(fields: [billId], references: [id])
+
+  @@index([tableNumber, status])
+  @@index([status, createdAt])
+  @@map("kots")
+}
+
+model Bill {
+  id             String     @id @default(cuid())
+  billNumber     String     @unique @map("bill_number")
+  tableNumber    String     @map("table_number")
+  subtotal       Decimal    @db.Decimal(10, 2)
+  taxAmount      Decimal    @map("tax_amount") @db.Decimal(10, 2)
+  discountAmount Decimal    @default(0.00) @map("discount_amount") @db.Decimal(10, 2)
+  totalAmount    Decimal    @map("total_amount") @db.Decimal(10, 2)
+  status         BillStatus @default(UNPAID)
+  createdAt      DateTime   @default(now()) @map("created_at")
+
+  kots     Kot[]
+  payments Payment[]
+
+  @@index([tableNumber, status])
+  @@map("bills")
+}
+
+model CashShift {
+  id                String      @id @default(cuid())
+  cashierId         String      @map("cashier_id")
+  openedAt          DateTime    @default(now()) @map("opened_at")
+  closedAt          DateTime?   @map("closed_at")
+  openingFloat      Decimal     @map("opening_float") @db.Decimal(10, 2)
+  expectedCash      Decimal     @map("expected_cash") @db.Decimal(10, 2)
+  actualCountedCash Decimal?    @map("actual_counted_cash") @db.Decimal(10, 2)
+  variance          Decimal?    @db.Decimal(10, 2)
+  denominationsJson Json?       @map("denominations_json")
+  status            ShiftStatus @default(OPEN)
+
+  cashier       User           @relation("CashierShifts", fields: [cashierId], references: [id])
+  payments      Payment[]
+  cashMovements CashMovement[]
+
+  @@index([cashierId, status])
+  @@index([openedAt])
+  @@map("cash_shifts")
+}
+
+model Payment {
+  id           String      @id @default(cuid())
+  billId       String      @map("bill_id")
+  shiftId      String?     @map("shift_id")
+  mode         PaymentMode
+  amount       Decimal     @db.Decimal(10, 2)
+  gatewayRef   String?     @map("gateway_ref")
+  cashTendered Decimal?    @map("cash_tendered") @db.Decimal(10, 2)
+  changeGiven  Decimal?    @map("change_given") @db.Decimal(10, 2)
+  isRefund     Boolean     @default(false) @map("is_refund")
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  bill  Bill       @relation(fields: [billId], references: [id])
+  shift CashShift? @relation(fields: [shiftId], references: [id])
+
+  @@index([billId])
+  @@index([shiftId, mode])
+  @@index([createdAt])
+  @@map("payments")
+}
+
+model CashMovement {
+  id               String           @id @default(cuid())
+  shiftId          String           @map("shift_id")
+  type             CashMovementType
+  amount           Decimal          @db.Decimal(10, 2)
+  reason           String
+  receiptPhotoUrl  String?          @map("receipt_photo_url")
+  approvedByUserId String?          @map("approved_by_user_id")
+  createdAt        DateTime         @default(now()) @map("created_at")
+
+  shift      CashShift @relation(fields: [shiftId], references: [id])
+  approvedBy User?     @relation("ApprovedMovements", fields: [approvedByUserId], references: [id])
+
+  @@index([shiftId])
+  @@map("cash_movements")
+}
+
+model AuditLog {
+  id           String      @id @default(cuid())
+  actorId      String      @map("actor_id")
+  approverId   String?     @map("approver_id")
+  action       AuditAction
+  entityId     String      @map("entity_id")
+  metadataJson Json        @map("metadata_json")
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  actor    User  @relation("ActorAuditLogs", fields: [actorId], references: [id])
+  approver User? @relation("ApproverAuditLogs", fields: [approverId], references: [id])
+
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
